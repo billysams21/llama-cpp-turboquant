@@ -41,6 +41,34 @@ static __global__ void dequantize_block(const void * __restrict__ vx, dst_t * __
     }
 }
 
+// generic row-gather variant of dequantize_block for contiguous rows of ne00 elements:
+// block (x, y) converts part y of row rows[x] (row 0 for x == n_rows, nothing for negative entries)
+template <int qk, int qr, dequantize_kernel_t dequantize_kernel>
+static __global__ void dequantize_block_f16_rows(const void * __restrict__ vx, half * __restrict__ y, const int64_t ne00,
+        const int32_t * __restrict__ rows, const int64_t n_rows) {
+    const int64_t i01 = blockIdx.x < n_rows ? rows[blockIdx.x] : 0;
+    if (i01 < 0) {
+        return; // padding
+    }
+
+    const int64_t i00 = 2 * (int64_t(blockDim.x)*blockIdx.y + threadIdx.x);
+    if (i00 >= ne00) {
+        return;
+    }
+
+    const int64_t ib       = i01*(ne00/qk) + i00/qk; // block index
+    const int64_t iqs      = (i00%qk)/qr;            // quant index
+    const int64_t iybs     = i00 - i00%qk;           // y block start index
+    const int64_t y_offset = qr == 1 ? 1 : qk/2;
+
+    float2 v;
+    dequantize_kernel(vx, ib, iqs, v);
+
+    const int64_t iy0 = i01*ne00 + iybs + iqs;
+    y[iy0 + 0]        = __float2half(v.x);
+    y[iy0 + y_offset] = __float2half(v.y);
+}
+
 // has_rows: rows of k elements, block (x, y) converts part y of row rows[x] (row 0 for x == n_rows, nothing for negative entries)
 template <bool need_check, bool has_rows>
 static __global__ void dequantize_block_q8_0_f16(const void * __restrict__ vx, half * __restrict__ y, const int64_t k,
@@ -304,6 +332,22 @@ static void dequantize_block_q8_0_f16_rows_cuda(const void * vx, half * y, const
         const bool need_check = true;
         dequantize_block_q8_0_f16<need_check, true><<<num_blocks, WARP_SIZE, 0, stream>>>(vx, y, ne00, rows, n_rows);
     }
+}
+
+// for ne01 contiguous rows of ne00 elements, converts only the rows in rows[0..n_rows) and row 0
+template <int qk, int qr, dequantize_kernel_t dequantize_kernel>
+static void dequantize_block_f16_rows_cuda(const void * vx, half * y, const int64_t ne00, const int64_t ne01,
+        const int32_t * rows, const int64_t n_rows, cudaStream_t stream) {
+    const int64_t per_block  = 2*CUDA_DEQUANTIZE_BLOCK_SIZE;
+    const int64_t nparts     = (ne00 + per_block - 1) / per_block;
+    const int64_t nparts_all = (ne00*ne01 + per_block - 1) / per_block;
+    // convert all of the data if that needs fewer blocks, so this never launches more blocks than the full conversion
+    if ((n_rows + 1)*nparts >= nparts_all || nparts > 65535 || ne00 % qk != 0 || n_rows + 1 > 2147483647LL) {
+        dequantize_block_cont_cuda<qk, qr, dequantize_kernel, half>(vx, y, ne00*ne01, stream);
+        return;
+    }
+    const dim3 num_blocks(n_rows + 1, nparts, 1);
+    dequantize_block_f16_rows<qk, qr, dequantize_kernel><<<num_blocks, CUDA_DEQUANTIZE_BLOCK_SIZE, 0, stream>>>(vx, y, ne00, rows, n_rows);
 }
 
 template<typename dst_t>
@@ -719,6 +763,18 @@ to_fp32_cuda_t ggml_get_to_fp32_cuda(ggml_type type) {
 to_fp16_rows_cuda_t ggml_get_to_fp16_rows_cuda(ggml_type type) {
     if (type == GGML_TYPE_Q8_0 && fp16_available(ggml_cuda_info().devices[ggml_cuda_get_device()].cc)) {
         return dequantize_block_q8_0_f16_rows_cuda;
+    }
+    // TurboQuant: the values stay in the WHT-rotated space, as with the full f16 conversion; the graph
+    // pre-rotates Q and inverse-rotates the attention output, so the sparse MMA path can read them as they are
+    switch (type) {
+        case GGML_TYPE_TURBO3_0:
+            return dequantize_block_f16_rows_cuda<QK_TURBO3, QR_TURBO3, dequantize_turbo3_0>;
+        case GGML_TYPE_TURBO2_0:
+            return dequantize_block_f16_rows_cuda<QK_TURBO2, QR_TURBO2, dequantize_turbo2_0>;
+        case GGML_TYPE_TURBO4_0:
+            return dequantize_block_f16_rows_cuda<QK_TURBO4, QR_TURBO4, dequantize_turbo4_0>;
+        default:
+            break;
     }
     return nullptr;
 }
