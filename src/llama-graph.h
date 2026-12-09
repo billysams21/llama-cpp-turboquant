@@ -28,6 +28,11 @@ struct llama_weight_scales;
 
 struct llama_memory_context_i;
 
+// TurboQuant helpers for model graphs that store into the KV cache and call build_attn_mha themselves
+bool          llama_turbo_is_wht_type(ggml_type type);
+ggml_tensor * llama_turbo_rotate_q(ggml_context * ctx0, ggml_tensor * q, const llama_memory_context_i * mctx_cur);
+ggml_tensor * llama_turbo_unpad_out(ggml_context * ctx0, ggml_tensor * cur, int64_t orig_v_head, int64_t padded_v_head);
+
 class llama_kv_cache_context;
 class llama_kv_cache_dsa_context;
 class llama_kv_cache_dsa_iswa_context;

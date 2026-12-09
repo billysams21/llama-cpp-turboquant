@@ -3201,13 +3201,13 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
 // TurboQuant (WHT-rotated KV cache types)
 //
 
-static bool llama_turbo_is_wht_type(ggml_type type) {
+bool llama_turbo_is_wht_type(ggml_type type) {
     return type == GGML_TYPE_TURBO2_0 || type == GGML_TYPE_TURBO3_0 || type == GGML_TYPE_TURBO4_0;
 }
 
 // pre-rotate the queries with the forward WHT so that Q*K^T matches the rotated K cache
 // Q shape: (n_embd_head, n_head, n_tokens); for zero-padded models (head_dim not 128-aligned) Q is padded to the cache head dim first
-static ggml_tensor * llama_turbo_rotate_q(ggml_context * ctx0, ggml_tensor * q, const llama_memory_context_i * mctx_cur) {
+ggml_tensor * llama_turbo_rotate_q(ggml_context * ctx0, ggml_tensor * q, const llama_memory_context_i * mctx_cur) {
     if (q->ne[0] % 128 != 0) {
         const int64_t pad = ((q->ne[0] + 127) / 128) * 128 - q->ne[0];
         q = ggml_pad(ctx0, q, pad, 0, 0, 0);
@@ -3240,7 +3240,7 @@ static ggml_tensor * llama_turbo_unrotate_out(ggml_context * ctx0, ggml_tensor *
 
 // if V was zero-padded in the cache, the 2D attention output (padded_v_head * n_head, n_tokens) has padded heads:
 // keep the first orig_v_head values of every head
-static ggml_tensor * llama_turbo_unpad_out(ggml_context * ctx0, ggml_tensor * cur, int64_t orig_v_head, int64_t padded_v_head) {
+ggml_tensor * llama_turbo_unpad_out(ggml_context * ctx0, ggml_tensor * cur, int64_t orig_v_head, int64_t padded_v_head) {
     if (padded_v_head == orig_v_head) {
         return cur;
     }

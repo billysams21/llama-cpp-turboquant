@@ -63,10 +63,28 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
         hparams_idx.n_embd_head_k_mla_impl = model.hparams.indexer_head_size;
         hparams_idx.n_embd_head_v_mla_impl = model.hparams.indexer_head_size;
 
-        LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
+        // the indexer keys are raw and gathered with get_rows, which the rotated TurboQuant
+        // types cannot serve (their dequant stays in the rotated space, and the CPU get_rows
+        // has no case for them), so the indexer cache falls back to q8_0 for those types
+        ggml_type type_k_idx = type_k;
+        switch (type_k) {
+            case GGML_TYPE_TURBO2_0:
+            case GGML_TYPE_TURBO3_0:
+            case GGML_TYPE_TURBO4_0:
+            case GGML_TYPE_PLANAR3_0:
+            case GGML_TYPE_PLANAR4_0:
+            case GGML_TYPE_ISO3_0:
+            case GGML_TYPE_ISO4_0:
+                type_k_idx = GGML_TYPE_Q8_0;
+                break;
+            default:
+                break;
+        }
+
+        LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells, type_k = %s\n", __func__, kv_size, ggml_type_name(type_k_idx));
 
         return new llama_kv_cache(
-            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
+            model, no_alloc, hparams_idx, type_k_idx, type_v, v_trans, offload, unified,
             kv_size, n_seq_max, n_swa, swa_type,
             nullptr, filter_idx, nullptr, nullptr, "idx_");
     }()) {}

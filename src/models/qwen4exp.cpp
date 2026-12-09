@@ -1008,8 +1008,19 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
     sel = ggml_reshape_4d(ctx0, sel, sel->ne[0], sel->ne[1]/n_stream, 1, n_stream);
     cb(sel, "kq_mask_qsa", il);
 
-    ggml_tensor * cur = build_attn_mha(q, k, v, sel, nullptr, nullptr, nullptr, nullptr, nullptr, n_sel, kq_scale, il);
+    // TurboQuant: pre-rotate the queries to match the WHT-rotated K cache, as build_attn does
+    if (llama_turbo_is_wht_type(k->type)) {
+        q = llama_turbo_rotate_q(ctx0, q, mctx_cur);
+    }
+
+    ggml_tensor * cur = build_attn_mha(q, k, v, sel, nullptr, nullptr, nullptr, nullptr, nullptr, n_sel, kq_scale, il,
+            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
     cb(cur, "kqv_out", il);
+
+    // TurboQuant: drop the V head padding (the inverse WHT is applied inside build_attn_mha)
+    if (llama_turbo_is_wht_type(k->type)) {
+        cur = llama_turbo_unpad_out(ctx0, cur, hparams.n_embd_head_v(il), v->ne[0]);
+    }
 
     // the rotation is its own inverse, so undo it on the value side of the output
     if (inp->self_v_rot[il]) {
